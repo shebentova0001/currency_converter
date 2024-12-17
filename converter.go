@@ -8,84 +8,128 @@ import (
     "time"
 )
 
-// ExchangeRateResponse represents the API response structure
-type ExchangeRateResponse struct {
-    Result             string             `json:"result"`
-    Documentation      string             `json:"documentation"`
-    TermsOfUse         string             `json:"terms_of_use"`
-    TimeLastUpdateUnix int64              `json:"time_last_update_unix"`
-    TimeNextUpdateUnix int64              `json:"time_next_update_unix"`
-    BaseCode           string             `json:"base_code"`
-    ConversionRates    map[string]float64 `json:"conversion_rates"`
+// ExchangeRateAPIResponse represents the response from the exchange rate API
+type ExchangeRateAPIResponse struct {
+    Base  string             `json:"base"`
+    Date  string             `json:"date"`
+    Rates map[string]float64 `json:"rates"`
 }
 
-// ConvertCurrency converts an amount from one currency to another
-func ConvertCurrency(amount float64, fromCurrency string, toCurrency string) (float64, error) {
-    // Validate input currencies
-    if !isValidCurrency(fromCurrency) || !isValidCurrency(toCurrency) {
-        return 0, fmt.Errorf("invalid currency code. Supported: USD, EUR, GBP, JPY, CAD, AUD, CHF, CNY")
-    }
-
-    // Get exchange rates
-    rates, err := getExchangeRates(fromCurrency)
-    if err != nil {
-        return 0, fmt.Errorf("failed to get exchange rates: %v", err)
-    }
-
-    // Find the conversion rate
-    rate, exists := rates[toCurrency]
-    if !exists {
-        return 0, fmt.Errorf("conversion rate for %s not found", toCurrency)
-    }
-
-    // Calculate converted amount
-    convertedAmount := amount * rate
-    return convertedAmount, nil
+// CurrencyConverter handles currency conversion operations
+type CurrencyConverter struct {
+    baseURL    string
+    apiKey     string
+    cache      map[string]float64
+    lastUpdate time.Time
+    cacheTTL   time.Duration
 }
 
-// getExchangeRates fetches current exchange rates from the API
-func getExchangeRates(baseCurrency string) (map[string]float64, error) {
-    config := GetConfig()
+// NewCurrencyConverter creates a new currency converter instance
+func NewCurrencyConverter() *CurrencyConverter {
+    return &CurrencyConverter{
+        baseURL:  "https://api.exchangerate.host/latest",
+        cache:    make(map[string]float64),
+        cacheTTL: 30 * time.Minute, // Cache exchange rates for 30 minutes
+    }
+}
+
+// Convert converts an amount from one currency to another
+func (c *CurrencyConverter) Convert(from, to string, amount float64) (float64, error) {
+    if from == to {
+        return amount, nil
+    }
     
-    // Using exchangerate-api.com (free tier available)
-    // You can replace this with any other exchange rate API
-    url := fmt.Sprintf("https://v6.exchangerate-api.com/v6/%s/latest/%s", config.APIKey, baseCurrency)
+    // Update rates if cache is expired
+    if time.Since(c.lastUpdate) > c.cacheTTL {
+        if err := c.updateRates(); err != nil {
+            return 0, fmt.Errorf("failed to update exchange rates: %v", err)
+        }
+    }
     
-    client := &http.Client{Timeout: 10 * time.Second}
-    
-    resp, err := client.Get(url)
+    // Get conversion rate
+    rate, err := c.getConversionRate(from, to)
     if err != nil {
-        return nil, err
+        return 0, err
+    }
+    
+    return amount * rate, nil
+}
+
+// getConversionRate gets the conversion rate between two currencies
+func (c *CurrencyConverter) getConversionRate(from, to string) (float64, error) {
+    // If we have direct rate in cache, use it
+    cacheKey := from + "_" + to
+    if rate, exists := c.cache[cacheKey]; exists {
+        return rate, nil
+    }
+    
+    // Convert via base currency (EUR)
+    fromRate, fromExists := c.cache["EUR_"+from]
+    toRate, toExists := c.cache["EUR_"+to]
+    
+    if !fromExists || !toExists {
+        return 0, fmt.Errorf("unsupported currency pair: %s to %s", from, to)
+    }
+    
+    // Calculate cross rate: (1 EUR / fromRate) * toRate
+    rate := (1.0 / fromRate) * toRate
+    c.cache[cacheKey] = rate // Cache the calculated rate
+    
+    return rate, nil
+}
+
+// updateRates fetches the latest exchange rates from the API
+func (c *CurrencyConverter) updateRates() error {
+    url := fmt.Sprintf("%s?base=EUR", c.baseURL)
+    
+    resp, err := http.Get(url)
+    if err != nil {
+        return fmt.Errorf("failed to fetch exchange rates: %v", err)
     }
     defer resp.Body.Close()
-
+    
     if resp.StatusCode != http.StatusOK {
-        return nil, fmt.Errorf("API request failed with status: %s", resp.Status)
+        return fmt.Errorf("API returned status: %s", resp.Status)
     }
-
+    
     body, err := io.ReadAll(resp.Body)
     if err != nil {
-        return nil, err
+        return fmt.Errorf("failed to read response: %v", err)
     }
-
-    var apiResponse ExchangeRateResponse
-    err = json.Unmarshal(body, &apiResponse)
-    if err != nil {
-        return nil, err
+    
+    var apiResponse ExchangeRateAPIResponse
+    if err := json.Unmarshal(body, &apiResponse); err != nil {
+        return fmt.Errorf("failed to parse response: %v", err)
     }
-
-    if apiResponse.Result != "success" {
-        return nil, fmt.Errorf("API returned error result")
+    
+    // Update cache with EUR base rates
+    for currency, rate := range apiResponse.Rates {
+        c.cache["EUR_"+currency] = rate
     }
-
-    return apiResponse.ConversionRates, nil
+    c.cache["EUR_EUR"] = 1.0 // Add EUR to EUR rate
+    
+    c.lastUpdate = time.Now()
+    fmt.Println("✅ Exchange rates updated successfully")
+    
+    return nil
 }
 
-// isValidCurrency checks if the currency code is supported
-func isValidCurrency(currency string) bool {
-    supportedCurrencies := map[string]bool{
-        "USD": true, "EUR": true, "GBP": true, "JPY": true,
-        "CAD": true, "AUD": true, "CHF": true, "CNY": true,
+// PrintSupportedCurrencies displays commonly supported currencies
+func (c *CurrencyConverter) PrintSupportedCurrencies() {
+    commonCurrencies := []string{
+        "USD", "EUR", "GBP", "JPY", "CAD", "AUD", "CHF", "CNY", "HKD",
+        "SGD", "SEK", "NOK", "DKK", "NZD", "MXN", "INR", "BRL", "RUB",
+        "ZAR", "KRW", "TRY", "PLN", "THB", "IDR", "HUF", "CZK", "ILS",
+        "CLP", "PHP", "AED", "COP", "SAR", "MYR", "RON", "BGN",
     }
-    return supportedCurrencies[currency]
+    
+    fmt.Println("\n💱 Supported Currencies:")
+    fmt.Println("========================")
+    for i, currency := range commonCurrencies {
+        fmt.Printf("%-6s", currency)
+        if (i+1)%8 == 0 {
+            fmt.Println()
+        }
+    }
+    fmt.Println()
 }
