@@ -1,33 +1,15 @@
 package main
 
-import (
-    "os"
-    "github.com/joho/godotenv"
-)
-
 // Config holds application configuration
 type Config struct {
-    APIKey string
+    APIBaseURL string
+    CacheTTL   int // in minutes
 }
 
-var appConfig Config
-
-// loadConfig loads configuration from environment variables
-func loadConfig() error {
-    // Try to load from .env file
-    _ = godotenv.Load()
-
-    appConfig.APIKey = os.Getenv("EXCHANGE_RATE_API_KEY")
-    
-    if appConfig.APIKey == "" {
-        // You can set a demo key or leave empty for free tier (limited requests)
-        appConfig.APIKey = "demo-key" // Replace with your actual API key
+// DefaultConfig returns the default configuration
+func DefaultConfig() *Config {
+    return &Config{
+        APIBaseURL: "https://api.exchangerate.host/latest",
+        CacheTTL:   30,
     }
-    
-    return nil
-}
-
-// GetConfig returns the application configuration
-func GetConfig() Config {
-    return appConfig
 }
